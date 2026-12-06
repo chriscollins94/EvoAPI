@@ -42,10 +42,9 @@ header comments and in the deploy notes kept with the feature.
 
 ## PM workflow (Preventative Maintenance)
 
-- **PROD has the PM tables but not the form seeds** (checked 2026-12-06: FormTemplate, FormSection, FormQuestion,
-  FormAnswerList, FormRule, PMRule all 0 rows; the PreventativeMaintenance feature flag is 0). Before turning the flag on,
-  run in order on PROD: `forms/seed_form_template_hvac.sql`, `forms/seed_asset_categories_hvac.sql`,
-  `forms/seed_form_rules_pm_hvac.sql`, and read the SKIP lines the rules seed prints (customers matched by name).
+- **PM form seeds ran on PROD 2026-12-06** (template, HVAC asset categories, form rules, then
+  `migrations/2026-09-08_create_asset_tables.sql` re-run to load the HVAC manufacturer lists). The PreventativeMaintenance
+  feature flag is still 0. Re-running `forms/seed_form_rules_pm_hvac.sql` is safe and reprints the customers it skipped.
 
 - `seed/seed_pm_poc_test_customer.sql` (TEST only) sets up the POC test customer Chris picked on 2026-09-24:
   23rd Group Facility Services / DELETE - Archwood Meadows (pairing 25, location "Archwood Meadows" 4661).
