@@ -13,9 +13,14 @@ minute, incurred service items with tax and markup, trip charge) and:
 - **75%** of NTE: texts the checked-in tech to stop and call the office.
 - **100%**: texts the tech and emails the tech's zone (Employee Directory zone, `Zone.z_email`).
 
-Nothing quoted counts toward spend: quoted service items, quoted labor hours and the quoted trip charge are all
-left out, even after a tech has started a quote. Only incurred items, worked time and the worked trip charge
-count. `sql/diagnostics/nte_spend_breakdown.sql` explains any one SR's number line by line.
+What counts toward spend (revised 2026-12-06): labor is always actual check-in time (quoted labor hours never
+count). Incurred service items always count; quoted service items count once the SR's quoted time start has
+passed. A check-in that began after the quoted time start is quoted time, any other check-in is worked time;
+the worked trip charge counts once a worked check-in exists and the quoted trip charge once a quoted check-in
+exists. `sql/diagnostics/nte_spend_breakdown.sql` explains any one SR's number line by line.
+
+Per-trade switch: only SRs whose trade has **NTE Notification** ticked on Office > Settings > Trades are
+alerted (`Trade.t_ntenotification`, default on).
 
 Only the highest crossed threshold is sent; a job first seen at 137% gets one text, not two. Each
 text / email is sent once per tech (or zone) per threshold per NTE amount; changing the NTE re-arms it.
@@ -138,7 +143,7 @@ Manual scan (admin JWT): `POST /EvoApi/nte/run-once`.
 | SMS `Sent` but nothing arrives on a tech's phone | Carrier filtering; toll-free verification is approved, so check the number in the Employee Directory. |
 | `Skipped` "has no Evo Cell or Personal Cell on file" | Fill `u_phonemobile` (Evo Cell) in the Employee Directory. Raising or lowering the NTE re-arms the alert. |
 | `Skipped` "has no zone" / "Zone has no email address" | Employee Directory zone assignment or `Zone.z_email`. |
-| Loop runs, nothing ever sent | `Enabled` not `true`; or nobody is checked in on an SR with an NTE (see `nte_recipients.sql`); or `EnabledTechIds` excludes them. |
+| Loop runs, nothing ever sent | `Enabled` not `true`; or nobody is checked in on an SR with an NTE (see `nte_recipients.sql`); or `EnabledTechIds` excludes them; or the SR's trade has **NTE Notification** unchecked on Office > Settings > Trades (`Trade.t_ntenotification`). |
 | A tech says they were not warned about an SR you can see is past NTE | They were not checked in when it crossed; it alerts at their next check-in. Or the row is `Sent` from the review period and the cutover script was not run. |
 
 ---

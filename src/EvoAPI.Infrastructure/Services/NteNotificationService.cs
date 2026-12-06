@@ -24,6 +24,8 @@ namespace EvoAPI.Infrastructure.Services;
 //       there instead of the tech / zone and the audit row is flagged an_overridden = 1.
 //   EnabledTechIds - comma list of user ids; when set, rows for other techs are skipped WITHOUT an
 //       audit row, so they alert normally once the list is cleared. Empty = everyone.
+// Per-trade switch: Trade.t_ntenotification (Trades settings page). SRs whose trade is unchecked
+//   never reach this class - the recipient query filters them out.
 public class NteNotificationService : INteNotificationService
 {
     private const string ChannelSms = "Sms";
@@ -419,8 +421,10 @@ public class NteNotificationService : INteNotificationService
                 percent = spend.Percent,
                 labor = spend.Labor,
                 serviceItems = spend.ServiceItems,
+                quotedItemsCounted = spend.QuotedItemsCounted,
                 quotedItemsExcluded = spend.QuotedItemsExcluded,
                 tripCharge = spend.TripCharge,
+                tripChargeQuoted = spend.TripChargeQuoted,
                 openCheckIns = spend.OpenCheckIns,
                 staleCheckIns = spend.StaleCheckIns,
                 techMobileSource = row.TechMobileSource,

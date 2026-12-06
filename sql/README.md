@@ -25,8 +25,11 @@ Rules that keep this workable for one person:
 ## Pending for PROD
 
 Scripts written since the last PROD deploy, in run order. Delete a line once it has run on PROD.
-Last PROD migration run: 2026-11-08 (PM slices 1-4b, AuditNTE, NTE config updates).
+Last PROD migration run: 2026-12-06 (HV connector type questions; Trade.t_ntenotification and StatusSecondary 46 were
+already on PROD, added by hand 2026-11-25, and verified against the scripts).
 `diagnostics/prod_deploy_preflight.sql` (read-only) reports OK / MISSING for every line below; run it before and after.
+`diagnostics/schema_snapshot.sql` (read-only) dumps the schema plus lookup keys as text: run it on TEST and PROD and diff the
+two outputs to catch anything that was added to TEST by hand and never got a migration.
 
 | Script | Ships with | Notes |
 | --- | --- | --- |
@@ -38,6 +41,11 @@ geolocation, customer inquiry attack points) each carry their own TEST/PROD stat
 header comments and in the deploy notes kept with the feature.
 
 ## PM workflow (Preventative Maintenance)
+
+- **PROD has the PM tables but not the form seeds** (checked 2026-12-06: FormTemplate, FormSection, FormQuestion,
+  FormAnswerList, FormRule, PMRule all 0 rows; the PreventativeMaintenance feature flag is 0). Before turning the flag on,
+  run in order on PROD: `forms/seed_form_template_hvac.sql`, `forms/seed_asset_categories_hvac.sql`,
+  `forms/seed_form_rules_pm_hvac.sql`, and read the SKIP lines the rules seed prints (customers matched by name).
 
 - `seed/seed_pm_poc_test_customer.sql` (TEST only) sets up the POC test customer Chris picked on 2026-09-24:
   23rd Group Facility Services / DELETE - Archwood Meadows (pairing 25, location "Archwood Meadows" 4661).

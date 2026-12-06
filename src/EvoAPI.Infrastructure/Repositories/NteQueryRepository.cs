@@ -26,6 +26,9 @@ public class NteQueryRepository : INteQueryRepository
     // Phone = Employee Directory "Evo Cell" (u_phonemobile) falling back to
     // "Personal Cell" (u_phonehome). Zone = the tech's own zone ([user].z_id).
     // Active = not closed/cancelled (s_id NOT IN (6, 9), matches DataService usage).
+    // Trade gate (2026-11-25): the SR's trade must have Trade.t_ntenotification = 1 (Trades settings
+    //   page). Unchecked or NULL = no text and no zone email, and no AuditNTE row, so re-checking the
+    //   trade alerts normally on the next scan. An SR with no trade at all is not gated.
     public const string ActiveServiceRequestsSql = @"
         WITH CheckedIn AS (
             SELECT DISTINCT wo.sr_id, tt.u_id
@@ -62,9 +65,11 @@ public class NteQueryRepository : INteQueryRepository
         LEFT JOIN dbo.xrefCompanyCallCenter xccc WITH (NOLOCK) ON xccc.xccc_id = sr.xccc_id
         LEFT JOIN dbo.Company c WITH (NOLOCK) ON c.c_id = xccc.c_id
         LEFT JOIN dbo.Location l WITH (NOLOCK) ON l.l_id = sr.l_id
+        LEFT JOIN dbo.Trade t WITH (NOLOCK) ON t.t_id = sr.t_id
         WHERE sr.s_id NOT IN (6, 9)
           AND sr.sr_nte IS NOT NULL
           AND sr.sr_nte > 0
+          AND (t.t_id IS NULL OR t.t_ntenotification = 1)
         ORDER BY sr.sr_id, u.u_id;";
 
     public async Task<List<NteServiceRequestRow>> GetActiveServiceRequestsAsync(int maxOpenCheckInHours, CancellationToken ct)

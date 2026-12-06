@@ -12,5 +12,7 @@ namespace EvoAPI.Shared.DTOs
         public string? ParentTradeName { get; set; }
         public bool ParentOnly { get; set; }
         public bool Active { get; set; }
+        // t_ntenotification: the NTE scan only notifies for SRs whose trade has this on (NULL reads as false)
+        public bool NteNotification { get; set; }
     }
 }

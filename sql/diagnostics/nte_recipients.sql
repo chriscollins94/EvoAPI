@@ -40,7 +40,9 @@ LEFT JOIN dbo.Zone z WITH (NOLOCK) ON z.z_id = u.z_id
 LEFT JOIN dbo.xrefCompanyCallCenter xccc WITH (NOLOCK) ON xccc.xccc_id = sr.xccc_id
 LEFT JOIN dbo.Company c WITH (NOLOCK) ON c.c_id = xccc.c_id
 LEFT JOIN dbo.Location l WITH (NOLOCK) ON l.l_id = sr.l_id
+LEFT JOIN dbo.Trade t WITH (NOLOCK) ON t.t_id = sr.t_id
 WHERE sr.s_id NOT IN (6, 9)
   AND sr.sr_nte IS NOT NULL
   AND sr.sr_nte > 0
+  AND (t.t_id IS NULL OR t.t_ntenotification = 1)   -- trade gate: Trades settings page, NTE Notification
 ORDER BY sr.sr_id, u.u_id;

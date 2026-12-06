@@ -36,7 +36,8 @@ namespace EvoAPI.Api.Controllers
                         t.t_id_parent,
                         p.t_trade AS parent_trade,
                         t.t_parentonly,
-                        t.t_active
+                        t.t_active,
+                        t.t_ntenotification
                     FROM trade t
                     LEFT JOIN trade p ON t.t_id_parent = p.t_id
                     ORDER BY t.t_trade";
@@ -89,7 +90,8 @@ namespace EvoAPI.Api.Controllers
                         t.t_id_parent,
                         p.t_trade AS parent_trade,
                         t.t_parentonly,
-                        t.t_active
+                        t.t_active,
+                        t.t_ntenotification
                     FROM trade t
                     LEFT JOIN trade p ON t.t_id_parent = p.t_id
                     WHERE t.t_id = @TradeId";
@@ -151,8 +153,8 @@ namespace EvoAPI.Api.Controllers
 
                 // o_id is NOT NULL on the trade table; the legacy app hardcodes 1.
                 const string sql = @"
-                    INSERT INTO trade (o_id, t_trade, t_description, t_nte, t_id_parent, t_parentonly, t_active)
-                    VALUES (1, @Trade, @Description, @Nte, @ParentTradeId, @ParentOnly, @Active);
+                    INSERT INTO trade (o_id, t_trade, t_description, t_nte, t_id_parent, t_parentonly, t_active, t_ntenotification)
+                    VALUES (1, @Trade, @Description, @Nte, @ParentTradeId, @ParentOnly, @Active, @NteNotification);
                     SELECT CAST(SCOPE_IDENTITY() AS INT) AS NewId;";
 
                 var resultTable = await _dataService.ExecuteQueryAsync(sql, new Dictionary<string, object>
@@ -162,7 +164,8 @@ namespace EvoAPI.Api.Controllers
                     { "@Nte", request.Nte.HasValue ? (object)request.Nte.Value : 0 },
                     { "@ParentTradeId", request.ParentTradeId.HasValue ? (object)request.ParentTradeId.Value : DBNull.Value },
                     { "@ParentOnly", request.ParentOnly },
-                    { "@Active", request.Active }
+                    { "@Active", request.Active },
+                    { "@NteNotification", request.NteNotification }
                 });
                 var newId = ConvertToInt(resultTable.Rows[0]["NewId"]);
 
@@ -175,7 +178,8 @@ namespace EvoAPI.Api.Controllers
                     nte = request.Nte,
                     parentTradeId = request.ParentTradeId,
                     parentOnly = request.ParentOnly,
-                    active = request.Active
+                    active = request.Active,
+                    nteNotification = request.NteNotification
                 }, stopwatch.Elapsed.TotalSeconds.ToString("0.00"));
 
                 var getResult = await GetTrade(newId);
@@ -226,7 +230,8 @@ namespace EvoAPI.Api.Controllers
                         t_nte = @Nte,
                         t_id_parent = @ParentTradeId,
                         t_parentonly = @ParentOnly,
-                        t_active = @Active
+                        t_active = @Active,
+                        t_ntenotification = @NteNotification
                     WHERE t_id = @TradeId";
 
                 await _dataService.ExecuteNonQueryAsync(sql, new Dictionary<string, object>
@@ -237,7 +242,8 @@ namespace EvoAPI.Api.Controllers
                     { "@Nte", request.Nte.HasValue ? (object)request.Nte.Value : 0 },
                     { "@ParentTradeId", request.ParentTradeId.HasValue ? (object)request.ParentTradeId.Value : DBNull.Value },
                     { "@ParentOnly", request.ParentOnly },
-                    { "@Active", request.Active }
+                    { "@Active", request.Active },
+                    { "@NteNotification", request.NteNotification }
                 });
 
                 stopwatch.Stop();
@@ -249,7 +255,8 @@ namespace EvoAPI.Api.Controllers
                     nte = request.Nte,
                     parentTradeId = request.ParentTradeId,
                     parentOnly = request.ParentOnly,
-                    active = request.Active
+                    active = request.Active,
+                    nteNotification = request.NteNotification
                 }, stopwatch.Elapsed.TotalSeconds.ToString("0.00"));
 
                 var getResult = await GetTrade(id);
@@ -288,7 +295,8 @@ namespace EvoAPI.Api.Controllers
                 ParentTradeId = ConvertToNullableInt(row["t_id_parent"]),
                 ParentTradeName = row["parent_trade"]?.ToString(),
                 ParentOnly = ConvertToBool(row["t_parentonly"]),
-                Active = ConvertToBool(row["t_active"])
+                Active = ConvertToBool(row["t_active"]),
+                NteNotification = ConvertToBool(row["t_ntenotification"])
             };
         }
 
@@ -337,6 +345,7 @@ namespace EvoAPI.Api.Controllers
         public int? ParentTradeId { get; set; }
         public bool ParentOnly { get; set; }
         public bool Active { get; set; } = true;
+        public bool NteNotification { get; set; } = true;
     }
 
     public class UpdateTradeRequest
@@ -348,5 +357,6 @@ namespace EvoAPI.Api.Controllers
         public int? ParentTradeId { get; set; }
         public bool ParentOnly { get; set; }
         public bool Active { get; set; }
+        public bool NteNotification { get; set; }
     }
 }

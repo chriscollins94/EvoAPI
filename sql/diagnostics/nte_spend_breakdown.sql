@@ -3,11 +3,16 @@
 -- so a figure in AuditNTE.an_detail can be traced back to the SR. Same rules as the scan:
 --   labor        closed check-ins + open ones up to now (unless stale, D8); CEILING to the billable rule;
 --                company minimum applied once to the first row; flat SR = sr_rateflat once any time exists
---   items        ((base * qty) + tax) * (1 + markup%) per row; quoted rows (xwosi_forquote = 1) never count (D7, 2026-11-09);
---                the legacy sr_nteexcludequotedsi flag is shown in section 1 for reference but not used
---   trip         worked only: lr_tripcharge if > 0 else rate * sr_tripcharge_worked%  (counted from the start, D3)
---   NOT counted  quoted trip charge (shown as quoted_trip_excluded, D3 2026-11-09);
---                TimeQuoted (quoted labor hours) - the invoice does not bill it either; listed below for reference.
+--   items        ((base * qty) + tax) * (1 + markup%) per row; quoted rows (xwosi_forquote = 1) count only once
+--                sr_quotedtimestart has passed (D7, 2026-12-06); the legacy sr_nteexcludequotedsi flag is shown in
+--                section 1 for reference but not used
+--   trip         each leg needs time on that leg (D3, 2026-12-06). A check-in is quoted time when tt_begin >
+--                sr_quotedtimestart, worked time otherwise (or when there is no quoted start).
+--                worked: lr_tripcharge if > 0 else rate * sr_tripcharge_worked%, only if a worked check-in exists
+--                quoted: sr_tripcharge_quote_billed if set, else lr_tripcharge if > 0, else rate * sr_tripcharge_quote%,
+--                        only if a quoted check-in exists
+--   NOT counted  TimeQuoted (quoted labor hours) - labor is always actual check-in time; listed below for reference.
+--   sr_quotedtimestart is compared with GETUTCDATE() / tt_begin (treated as UTC, like tt_begin).
 -- Keep in sync with the C# constant when the formula changes.
 
 SET NOCOUNT ON;
@@ -19,6 +24,8 @@ IF @sr_id IS NULL BEGIN PRINT 'No service request with that number'; RETURN; END
 
 -- 1) SR-level inputs
 SELECT sr.sr_id, sr.sr_requestnumber, s.s_status, sr.sr_nte,
+       (SELECT t.t_trade FROM dbo.Trade t WHERE t.t_id = sr.t_id)            AS trade,
+       (SELECT t.t_ntenotification FROM dbo.Trade t WHERE t.t_id = sr.t_id)  AS trade_ntenotification,   -- must be 1 for the scan to notify
        ISNULL(sr.sr_nteexcludequotedsi, 0)                      AS legacy_exclude_flag_not_used,
        LOWER(ISNULL(NULLIF(sr.sr_flatorhourly, ''), 'hourly'))  AS flat_or_hourly,
        sr.sr_rateflat,
@@ -38,6 +45,7 @@ SELECT sr.sr_id, sr.sr_requestnumber, s.s_status, sr.sr_nte,
        sr.sr_tripcharge_worked                                  AS tripcharge_worked_pct,
        sr.sr_tripcharge_quote                                   AS tripcharge_quote_pct,
        sr.sr_quotedtimestart,
+       CASE WHEN sr.sr_quotedtimestart IS NOT NULL AND sr.sr_quotedtimestart <= GETUTCDATE() THEN 1 ELSE 0 END AS quote_active,
        sr.sr_tripcharge_worked_billed, sr.sr_tripcharge_quote_billed,
        sr.sr_totaldue                                           AS invoice_totaldue_snapshot,
        (SELECT COUNT(*) FROM dbo.LaborRate l2 WHERE l2.xccc_id = sr.xccc_id AND l2.t_id = sr.t_id) AS laborrate_rows_for_pairing_trade
@@ -57,7 +65,8 @@ WHERE sr.sr_id = @sr_id;
            CASE WHEN tt.tt_end IS NULL AND tt.tt_begin < DATEADD(HOUR, -@MaxOpenCheckInHours, GETUTCDATE()) THEN 1 ELSE 0 END AS is_stale,
            DATEDIFF(MINUTE, tt.tt_begin, ISNULL(tt.tt_end, GETUTCDATE())) AS minutes_raw,
            ISNULL(xccc.xccc_minimumlaborchargeinminutes, 0) AS min_minutes,
-           ISNULL(br.br_roundtominute, 0) AS round_minutes
+           ISNULL(br.br_roundtominute, 0) AS round_minutes,
+           CASE WHEN sr.sr_quotedtimestart IS NOT NULL AND tt.tt_begin > sr.sr_quotedtimestart THEN 'quoted' ELSE 'worked' END AS leg
     FROM dbo.TimeTracking tt
     INNER JOIN dbo.WorkOrder wo ON wo.wo_id = tt.wo_id
     INNER JOIN dbo.ServiceRequest sr ON sr.sr_id = wo.sr_id
@@ -70,14 +79,14 @@ WHERE sr.sr_id = @sr_id;
            CASE WHEN round_minutes > 0 THEN CEILING(minutes_raw * 1.0 / round_minutes) * round_minutes ELSE minutes_raw END AS minutes_rounded
     FROM Tt WHERE is_stale = 0
 )
-SELECT b.tt_id, b.wo_workordernumber, b.tech, b.tt_begin, b.tt_end, b.is_open, 0 AS is_stale,
+SELECT b.tt_id, b.wo_workordernumber, b.tech, b.tt_begin, b.tt_end, b.leg, b.is_open, 0 AS is_stale,
        b.minutes_raw, b.minutes_rounded,
        CASE WHEN b.rn = 1 AND b.minutes_rounded < b.min_minutes THEN b.min_minutes ELSE b.minutes_rounded END AS minutes_billed,
        b.rate,
        b.rate * ROUND((CASE WHEN b.rn = 1 AND b.minutes_rounded < b.min_minutes THEN b.min_minutes ELSE b.minutes_rounded END) / 60.0, 2) AS labor_amount
 FROM Billed b
 UNION ALL
-SELECT t.tt_id, t.wo_workordernumber, t.tech, t.tt_begin, t.tt_end, t.is_open, 1, t.minutes_raw, NULL, 0, t.rate, 0
+SELECT t.tt_id, t.wo_workordernumber, t.tech, t.tt_begin, t.tt_end, t.leg, t.is_open, 1, t.minutes_raw, NULL, 0, t.rate, 0
 FROM Tt t WHERE t.is_stale = 1
 ORDER BY tt_begin, tt_id;
 
@@ -88,14 +97,17 @@ SELECT x.xwosi_id, wo.wo_workordernumber, si.si_name,
        ROUND((ISNULL(x.xwosi_basecost, 0) * ISNULL(x.xwosi_quantity, 0))
              * (1 + ISNULL(x.xwosi_percentagetax, 0) / 100.0)
              * (1 + ISNULL(x.xwosi_percentagemarkup, 0) / 100.0), 2) AS amount,
-       CASE WHEN ISNULL(x.xwosi_forquote, 0) = 1 THEN 'no (quoted)' ELSE 'yes' END AS counted
+       CASE WHEN ISNULL(x.xwosi_forquote, 0) = 0 THEN 'yes'
+            WHEN sr.sr_quotedtimestart IS NOT NULL AND sr.sr_quotedtimestart <= GETUTCDATE() THEN 'yes (quoted, quoted start passed)'
+            ELSE 'no (quoted, quoted start not reached or not set)' END AS counted
 FROM dbo.xrefWorkOrderServiceItem x
 INNER JOIN dbo.WorkOrder wo ON wo.wo_id = x.wo_id
+INNER JOIN dbo.ServiceRequest sr ON sr.sr_id = wo.sr_id
 LEFT JOIN dbo.ServiceItem si ON si.si_id = x.si_id
 WHERE wo.sr_id = @sr_id AND wo.wot_id = 1
 ORDER BY x.xwosi_id;
 
--- 4) Quoted labor hours (TimeQuoted) - NOT counted by the scan or the invoice; shown for reference
+-- 4) Quoted labor hours (TimeQuoted) - NOT counted by the scan (labor is actual check-in time); shown for reference
 SELECT tq.* FROM dbo.TimeQuoted tq WHERE tq.sr_id = @sr_id;
 
 -- 5) Totals the scan would report for this SR right now
@@ -105,6 +117,7 @@ SELECT tq.* FROM dbo.TimeQuoted tq WHERE tq.sr_id = @sr_id;
            ISNULL(sr.sr_rateflat, 0) AS sr_rateflat,
            ISNULL(sr.sr_tripcharge_worked, 0) AS tc_worked_pct, ISNULL(sr.sr_tripcharge_quote, 0) AS tc_quote_pct,
            sr.sr_tripcharge_quote_billed, sr.sr_quotedtimestart,
+           CASE WHEN sr.sr_quotedtimestart IS NOT NULL AND sr.sr_quotedtimestart <= GETUTCDATE() THEN 1 ELSE 0 END AS quote_active,
            ISNULL(xccc.xccc_minimumlaborchargeinminutes, 0) AS min_minutes, ISNULL(br.br_roundtominute, 0) AS round_minutes,
            ISNULL(lr.lr_tripcharge, 0) AS lr_tripcharge,
            CASE lrt.lrt_fieldname
@@ -126,14 +139,19 @@ SELECT tq.* FROM dbo.TimeQuoted tq WHERE tq.sr_id = @sr_id;
     FROM dbo.TimeTracking tt INNER JOIN dbo.WorkOrder wo ON wo.wo_id = tt.wo_id
     WHERE wo.sr_id = @sr_id AND tt.ttt_id = 3 AND wo.wot_id = 1 AND tt.tt_begin IS NOT NULL
 ), B AS (
-    SELECT t.rate, t.is_open, ROW_NUMBER() OVER (ORDER BY t.tt_begin, t.tt_id) AS rn,
+    SELECT t.rate, t.is_open, q.is_quoted,
+           ROW_NUMBER() OVER (ORDER BY t.tt_begin, t.tt_id) AS rn,
+           ROW_NUMBER() OVER (PARTITION BY q.is_quoted ORDER BY t.tt_begin, t.tt_id) AS rn_leg,
            CASE WHEN a.round_minutes > 0 THEN CEILING(t.minutes_raw * 1.0 / a.round_minutes) * a.round_minutes ELSE t.minutes_raw END AS minutes_rounded,
            a.min_minutes
-    FROM Tt t CROSS JOIN A a WHERE t.is_stale = 0
+    FROM Tt t CROSS JOIN A a
+    CROSS APPLY (SELECT CASE WHEN a.sr_quotedtimestart IS NOT NULL AND t.tt_begin > a.sr_quotedtimestart THEN 1 ELSE 0 END AS is_quoted) q
+    WHERE t.is_stale = 0
 ), L AS (
-    SELECT COUNT(*) AS tt_rows, SUM(is_open) AS open_checkins,
+    SELECT COUNT(*) AS tt_rows, SUM(1 - is_quoted) AS worked_rows, SUM(is_quoted) AS quoted_rows, SUM(is_open) AS open_checkins,
            SUM(rate * ROUND((CASE WHEN rn = 1 AND minutes_rounded < min_minutes THEN min_minutes ELSE minutes_rounded END) / 60.0, 2)) AS labor_hourly,
-           MAX(CASE WHEN rn = 1 THEN NULLIF(rate, 0) END) AS first_rate
+           MAX(CASE WHEN rn = 1 THEN NULLIF(rate, 0) END) AS first_rate,
+           MAX(CASE WHEN is_quoted = 1 AND rn_leg = 1 THEN NULLIF(rate, 0) END) AS first_quoted_rate
     FROM B
 ), I AS (
     SELECT SUM(CASE WHEN ISNULL(x.xwosi_forquote, 0) = 0 THEN amt ELSE 0 END) AS items_incurred,
@@ -146,13 +164,24 @@ SELECT tq.* FROM dbo.TimeQuoted tq WHERE tq.sr_id = @sr_id;
 )
 SELECT a.sr_nte AS nte,
        CAST(CASE WHEN a.flatorhourly = 'flat' THEN CASE WHEN ISNULL(l.tt_rows, 0) > 0 THEN a.sr_rateflat ELSE 0 END ELSE ISNULL(l.labor_hourly, 0) END AS decimal(18,2)) AS labor,
-       CAST(ISNULL(i.items_incurred, 0) AS decimal(18,2)) AS service_items,
-       CAST(ISNULL(i.items_quoted, 0) AS decimal(18,2)) AS quoted_items_excluded,
-       CAST(CASE WHEN a.lr_tripcharge > 0 THEN a.lr_tripcharge ELSE ROUND(COALESCE(l.first_rate, a.sr_rate, 0) * a.tc_worked_pct / 100.0, 2) END AS decimal(18,2)) AS trip_worked,
-       CAST(CASE WHEN a.sr_tripcharge_quote_billed IS NOT NULL THEN a.sr_tripcharge_quote_billed
-                 WHEN a.sr_quotedtimestart IS NULL THEN 0
+       CAST(ISNULL(i.items_incurred, 0) AS decimal(18,2)) AS items_incurred,
+       CAST(CASE WHEN a.quote_active = 1 THEN ISNULL(i.items_quoted, 0) ELSE 0 END AS decimal(18,2)) AS items_quoted_counted,
+       CAST(CASE WHEN a.quote_active = 1 THEN 0 ELSE ISNULL(i.items_quoted, 0) END AS decimal(18,2)) AS items_quoted_excluded,
+       ISNULL(l.worked_rows, 0) AS worked_checkins,
+       CAST(CASE WHEN ISNULL(l.worked_rows, 0) = 0 THEN 0
                  WHEN a.lr_tripcharge > 0 THEN a.lr_tripcharge
-                 ELSE ROUND(ISNULL(a.sr_rate, 0) * a.tc_quote_pct / 100.0, 2) END AS decimal(18,2)) AS quoted_trip_excluded,
-       CASE WHEN a.lr_tripcharge > 0 THEN 'trade flat $' ELSE 'rate ' + CAST(COALESCE(l.first_rate, a.sr_rate, 0) AS varchar(20)) + ' x ' + CAST(a.tc_worked_pct AS varchar(20)) + '%' END AS trip_worked_source,
+                 ELSE ROUND(COALESCE(l.first_rate, a.sr_rate, 0) * a.tc_worked_pct / 100.0, 2) END AS decimal(18,2)) AS trip_worked,
+       CASE WHEN ISNULL(l.worked_rows, 0) = 0 THEN 'not counted - no worked check-in'
+            WHEN a.lr_tripcharge > 0 THEN 'trade flat $'
+            ELSE 'rate ' + CAST(COALESCE(l.first_rate, a.sr_rate, 0) AS varchar(20)) + ' x ' + CAST(a.tc_worked_pct AS varchar(20)) + '%' END AS trip_worked_source,
+       ISNULL(l.quoted_rows, 0) AS quoted_checkins,
+       CAST(CASE WHEN ISNULL(l.quoted_rows, 0) = 0 THEN 0
+                 WHEN a.sr_tripcharge_quote_billed IS NOT NULL THEN a.sr_tripcharge_quote_billed
+                 WHEN a.lr_tripcharge > 0 THEN a.lr_tripcharge
+                 ELSE ROUND(COALESCE(l.first_quoted_rate, a.sr_rate, 0) * a.tc_quote_pct / 100.0, 2) END AS decimal(18,2)) AS trip_quoted,
+       CASE WHEN ISNULL(l.quoted_rows, 0) = 0 THEN 'not counted - no check-in after the quoted start'
+            WHEN a.sr_tripcharge_quote_billed IS NOT NULL THEN 'sr_tripcharge_quote_billed'
+            WHEN a.lr_tripcharge > 0 THEN 'trade flat $'
+            ELSE 'rate ' + CAST(COALESCE(l.first_quoted_rate, a.sr_rate, 0) AS varchar(20)) + ' x ' + CAST(a.tc_quote_pct AS varchar(20)) + '%' END AS trip_quoted_source,
        ISNULL(l.open_checkins, 0) AS open_checkins
 FROM A a CROSS JOIN L l CROSS JOIN I i;

@@ -1,6 +1,8 @@
 -- NTE notification: how many open SRs with an NTE would the scan consider, and how many are
 -- already past 75% / 100%, bucketed by last activity and by status. READ-ONLY. Safe on PROD.
--- Same spend arithmetic as SqlNteSpendCalculator.ActiveSpendSql (keep in sync).
+-- NOTE: spend arithmetic here is the pre-2026-11-09 formula (quoted items/trip always counted). It was a
+-- one-off go-live sizing script and is NOT in sync with SqlNteSpendCalculator.ActiveSpendSql; use
+-- nte_spend_breakdown.sql / nte_spend_validation.sql for current numbers.
 -- Purpose: size the population before go-live. Under D9 only rows with an open check-in can alert, so
 -- with_open_checkin is the number of SRs the scan actually considers; the rest is context.
 DECLARE @MaxOpenCheckInHours int = 24;

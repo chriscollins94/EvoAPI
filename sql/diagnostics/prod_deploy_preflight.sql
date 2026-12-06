@@ -29,6 +29,17 @@ SELECT * FROM (VALUES
     ('pending', '2026-09-25 PMVisitFinding',          CASE WHEN OBJECT_ID('dbo.PMVisitFinding') IS NOT NULL THEN 'OK' ELSE 'MISSING' END),
     ('pending', '2026-04-19 AuditNTE + NteConfig',    CASE WHEN OBJECT_ID('dbo.AuditNTE') IS NOT NULL AND EXISTS (SELECT 1 FROM dbo.ConfigSetting WHERE cs_type = 'NteConfig' AND cs_identifier = 'Enabled') THEN 'OK' ELSE 'MISSING' END),
     ('pending', '2026-11-01 NTE config updates',      CASE WHEN EXISTS (SELECT 1 FROM dbo.ConfigSetting WHERE cs_type = 'NteConfig' AND cs_identifier = 'EnabledTechIds') THEN 'OK' ELSE 'MISSING' END),
+    ('pending', '2026-11-25 Trade.t_ntenotification', CASE WHEN COL_LENGTH('dbo.Trade', 't_ntenotification') IS NOT NULL THEN 'OK' ELSE 'MISSING' END),
+    ('pending', '2026-12-06 StatusSecondary 46',      CASE WHEN EXISTS (SELECT 1 FROM dbo.StatusSecondary WHERE ss_id = 46 AND ss_code = 'Unassigned-2') THEN 'OK' WHEN EXISTS (SELECT 1 FROM dbo.StatusSecondary WHERE ss_id = 46 OR ss_code = 'Unassigned-2') THEN 'CONFLICT - id 46 or code Unassigned-2 is used by another row' ELSE 'MISSING' END),
+    ('pending', '2026-12-06 HV connector type questions', CASE WHEN EXISTS (SELECT 1 FROM dbo.checklistquestion q INNER JOIN dbo.checklist cl ON cl.cl_id = q.cl_id WHERE cl.cl_active = 1 AND cl.xccc_id IN (SELECT xccc_id FROM dbo.highvolumebatch) AND q.clq_order IN (320, 360)) THEN 'OK' ELSE 'MISSING' END),
+
+    -- Things no migration creates but the release relies on (expected OK on PROD already)
+    ('assumed', 'HighVolumeBatchDetail XRF columns',  CASE WHEN COL_LENGTH('dbo.HighVolumeBatchDetail', 'hvbd_instructions') IS NOT NULL AND COL_LENGTH('dbo.HighVolumeBatchDetail', 'hvbd_premiselatitude') IS NOT NULL AND COL_LENGTH('dbo.HighVolumeBatchDetail', 'hvbd_premiselongitude') IS NOT NULL THEN 'OK' ELSE 'MISSING - the XRF page query needs hvbd_instructions / hvbd_premiselatitude / hvbd_premiselongitude' END),
+    ('assumed', 'EmailServer/Host + FromPassword',    CASE WHEN EXISTS (SELECT 1 FROM dbo.ConfigSetting WHERE cs_type = 'EmailServer' AND cs_identifier = 'Host' AND ISNULL(cs_value, '') <> '') AND EXISTS (SELECT 1 FROM dbo.ConfigSetting WHERE cs_type = 'EmailServer' AND cs_identifier = 'FromPassword' AND ISNULL(cs_value, '') <> '') THEN 'OK' ELSE 'MISSING - NTE zone email cannot send' END),
+    ('assumed', 'NteConfig/EmailFrom filled',         CASE WHEN EXISTS (SELECT 1 FROM dbo.ConfigSetting WHERE cs_type = 'NteConfig' AND cs_identifier = 'EmailFrom' AND ISNULL(cs_value, '') <> '') THEN 'OK' ELSE 'EMPTY - set it to the time-off mailbox' END),
+
+    -- Feature flags and switches as they stand (information, not pass/fail)
+    ('flag', 'featureflag/PreventativeMaintenance',   ISNULL((SELECT TOP 1 cs_value FROM dbo.ConfigSetting WHERE cs_type = 'featureflag' AND cs_identifier = 'PreventativeMaintenance'), '(row missing - run 2026-09-08 form tables)')),
 
     -- Hand-set values the NTE service needs before Enabled goes to true
     ('nte', 'NteConfig/Enabled',                      ISNULL((SELECT cs_value FROM dbo.ConfigSetting WHERE cs_type = 'NteConfig' AND cs_identifier = 'Enabled'), '(row missing)')),

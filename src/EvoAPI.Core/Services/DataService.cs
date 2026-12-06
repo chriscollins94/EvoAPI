@@ -16860,17 +16860,19 @@ order by sr.sr_insertdatetime
                 int startHour = Convert.ToInt32(row["tord_starthour"]);
                 int endHour = Convert.ToInt32(row["tord_endhour"]);
 
-                // Calculate start/end datetimes (UTC offset for Central Time)
-                DateTime startDateTime = tordDate.Date.AddHours(startHour + 5);
-                DateTime endDateTime = tordDate.Date.AddHours(endHour + 5);
+                // Convert Central wall-clock times to UTC using the offset in effect on that date (handles DST)
+                var centralTz = TimeZoneInfo.FindSystemTimeZoneById("Central Standard Time");
+                DateTime CentralToUtc(DateTime central) =>
+                    TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(central, DateTimeKind.Unspecified), centralTz);
+
+                DateTime startDateTime = CentralToUtc(tordDate.Date.AddHours(startHour));
+                DateTime endDateTime = CentralToUtc(tordDate.Date.AddHours(endHour));
 
                 // Full day override (8 hours)
                 if ((endHour - startHour) == 8)
                 {
-                    int offset = (int)(DateTime.UtcNow - TimeZoneInfo.ConvertTime(DateTime.Now, 
-                        TimeZoneInfo.FindSystemTimeZoneById("Central Standard Time"))).TotalHours;
-                    startDateTime = tordDate.Date.AddHours(offset);
-                    endDateTime = tordDate.Date.AddHours(23).AddMinutes(59).AddSeconds(59).AddHours(offset);
+                    startDateTime = CentralToUtc(tordDate.Date);
+                    endDateTime = CentralToUtc(tordDate.Date.AddHours(23).AddMinutes(59).AddSeconds(59));
                 }
 
                 const string sqlInsertWO = @"

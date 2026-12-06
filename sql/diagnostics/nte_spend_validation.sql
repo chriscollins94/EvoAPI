@@ -4,9 +4,11 @@
 -- Same arithmetic as the C# constant except the ActiveSr filter: this picks the most recent @TakeRows
 -- service requests that have an invoice total stored, open or closed, so the two numbers can be compared.
 -- Expected, explainable differences (do NOT chase these):
---   * trip_charge: the invoice zeroes the worked trip charge when no time was worked; the scan counts it (D3).
---                  The scan never counts the quoted trip charge; sr_totaldue includes it once billed (D3, 2026-11-09).
---   * service_items: the scan never counts quoted items (xwosi_forquote = 1); sr_totaldue keeps them (D7).
+--   * trip_charge: each leg counts only when a check-in exists on that leg (worked = began at or before
+--                  sr_quotedtimestart or no quoted start; quoted = began after it) (D3, 2026-12-06).
+--                  sr_totaldue uses the billed amounts, which the office can override.
+--   * service_items: quoted items (xwosi_forquote = 1) count only once sr_quotedtimestart has passed;
+--                  sr_totaldue always keeps them (D7, 2026-12-06).
 --   * sr_totaldue is a snapshot from the last CreateInvoice; items or time added since will not be in it.
 -- Everything else should match to the cent. Rows where it does not are the ones to look at.
 -- Keep in sync with the C# constant when the formula changes.
@@ -25,6 +27,7 @@ WITH ActiveSr AS (
            sr.sr_tripcharge_quote_billed,
            sr.sr_tripcharge_worked_billed,
            sr.sr_quotedtimestart,
+           CASE WHEN sr.sr_quotedtimestart IS NOT NULL AND sr.sr_quotedtimestart <= GETUTCDATE() THEN 1 ELSE 0 END AS quote_active,
            ISNULL(xccc.xccc_minimumlaborchargeinminutes, 0)         AS min_minutes,
            ISNULL(br.br_roundtominute, 0)                           AS round_minutes,
            ISNULL(lr.lr_tripcharge, 0)                              AS lr_tripcharge,
@@ -67,22 +70,28 @@ Tt AS (
       AND tt.tt_begin IS NOT NULL
 ),
 TtBilled AS (
-    SELECT t.sr_id, t.rate, t.is_open,
+    SELECT t.sr_id, t.rate, t.is_open, q.is_quoted,
            ROW_NUMBER() OVER (PARTITION BY t.sr_id ORDER BY t.tt_begin, t.tt_id) AS rn,
+           ROW_NUMBER() OVER (PARTITION BY t.sr_id, q.is_quoted ORDER BY t.tt_begin, t.tt_id) AS rn_leg,
            CASE WHEN a.round_minutes > 0
                 THEN CEILING(t.minutes_raw * 1.0 / a.round_minutes) * a.round_minutes
                 ELSE t.minutes_raw END AS minutes_rounded,
            a.min_minutes
     FROM Tt t
     INNER JOIN ActiveSr a ON a.sr_id = t.sr_id
+    CROSS APPLY (SELECT CASE WHEN a.sr_quotedtimestart IS NOT NULL AND t.tt_begin > a.sr_quotedtimestart
+                             THEN 1 ELSE 0 END AS is_quoted) q
     WHERE t.is_stale = 0
 ),
 Labor AS (
     SELECT sr_id,
            COUNT(*)                                              AS tt_rows,
+           SUM(1 - is_quoted)                                    AS worked_rows,
+           SUM(is_quoted)                                        AS quoted_rows,
            SUM(is_open)                                          AS open_checkins,
            SUM(rate * ROUND((CASE WHEN rn = 1 AND minutes_rounded < min_minutes THEN min_minutes ELSE minutes_rounded END) / 60.0, 2)) AS labor_hourly,
-           MAX(CASE WHEN rn = 1 THEN NULLIF(rate, 0) END)        AS first_rate
+           MAX(CASE WHEN rn = 1 THEN NULLIF(rate, 0) END)        AS first_rate,
+           MAX(CASE WHEN is_quoted = 1 AND rn_leg = 1 THEN NULLIF(rate, 0) END) AS first_quoted_rate
     FROM TtBilled
     GROUP BY sr_id
 ),
@@ -113,10 +122,17 @@ Calc AS (
                   THEN CASE WHEN ISNULL(l.tt_rows, 0) > 0 THEN a.sr_rateflat ELSE 0 END
                   ELSE ISNULL(l.labor_hourly, 0) END AS decimal(18, 2))                       AS labor,
         CAST(ISNULL(i.items_incurred, 0) AS decimal(18, 2))                                   AS items_incurred,
-        CAST(ISNULL(i.items_quoted, 0) AS decimal(18, 2))                                     AS items_quoted,
-        CAST(ISNULL(i.items_incurred, 0) AS decimal(18, 2))                                   AS service_items,
-        CAST(CASE WHEN a.lr_tripcharge > 0 THEN a.lr_tripcharge
+        -- items_quoted = the quoted items the scan left OUT (quoted start not reached / not set)
+        CAST(CASE WHEN a.quote_active = 1 THEN 0 ELSE ISNULL(i.items_quoted, 0) END AS decimal(18, 2)) AS items_quoted,
+        CAST(ISNULL(i.items_incurred, 0)
+             + CASE WHEN a.quote_active = 1 THEN ISNULL(i.items_quoted, 0) ELSE 0 END AS decimal(18, 2)) AS service_items,
+        CAST(CASE WHEN ISNULL(l.worked_rows, 0) = 0 THEN 0
+                  WHEN a.lr_tripcharge > 0 THEN a.lr_tripcharge
                   ELSE ROUND(COALESCE(l.first_rate, a.sr_rate, 0) * a.tc_worked_pct / 100.0, 2) END
+             + CASE WHEN ISNULL(l.quoted_rows, 0) = 0 THEN 0
+                    WHEN a.sr_tripcharge_quote_billed IS NOT NULL THEN a.sr_tripcharge_quote_billed
+                    WHEN a.lr_tripcharge > 0 THEN a.lr_tripcharge
+                    ELSE ROUND(COALESCE(l.first_quoted_rate, a.sr_rate, 0) * a.tc_quote_pct / 100.0, 2) END
              AS decimal(18, 2))                                                               AS trip_charge,
         CAST(ISNULL(a.sr_tripcharge_worked_billed, 0) + ISNULL(a.sr_tripcharge_quote_billed, 0) AS decimal(18, 2)) AS trip_charge_invoiced
     FROM ActiveSr a
